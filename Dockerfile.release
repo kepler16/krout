@@ -1,0 +1,6 @@
+# The published agent image: nothing but the statically linked binary. The
+# release workflow puts one binary per architecture next to this file.
+FROM scratch
+ARG TARGETARCH
+COPY ${TARGETARCH}/krout /krout
+ENTRYPOINT ["/krout"]
