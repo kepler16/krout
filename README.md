@@ -121,7 +121,8 @@ krout completions bash | elvish | fish | powershell | zsh
 
 ### The daemon
 
-- `krout daemon run` stays in the foreground. Use it from a service manager such as systemd.
+- `krout daemon run` stays in the foreground. Use it from a service manager such as systemd, as shown under
+  [Running with systemd](#running-with-systemd).
 - `krout daemon start` runs the same thing in the background, returns once it is serving, and logs to
   `~/.local/state/krout/daemon.log`. It does not come back after a reboot.
 - `krout daemon stop` stops whichever of the two is running.
@@ -131,6 +132,32 @@ krout completions bash | elvish | fish | powershell | zsh
 
 The log has the daemon's own events and failed upstream requests. Pass `--access-log` (or set `KROUT_ACCESS_LOG=true`)
 to add a line for every proxied request.
+
+### Running with systemd
+
+On linux you can start and manage the daemon using systemd. To do so add a user systemd unit at
+`~/.config/systemd/user/krout.service` containing:
+
+```ini
+[Unit]
+Description=krout daemon
+
+[Service]
+ExecStart=%h/.local/bin/krout daemon run
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+```
+
+`ExecStart` needs the full path of the binary (`%h` is your home directory), and is where flags such as `--http` go.
+Stop a daemon that is already running, then enable the unit:
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now krout
+```
 
 ### Status and JSON
 
