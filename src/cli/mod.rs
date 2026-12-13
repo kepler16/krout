@@ -5,6 +5,7 @@ mod daemon;
 mod docker;
 mod endpoint;
 mod lookup;
+mod namespace;
 mod output;
 mod route;
 mod runtime;
@@ -60,6 +61,11 @@ enum Command {
         #[command(subcommand)]
         command: route::Command,
     },
+    /// Manage namespaces: the files that services and routes are defined in
+    Namespace {
+        #[command(subcommand)]
+        command: namespace::Command,
+    },
     /// Run the proxy and DNS server
     Daemon {
         #[command(subcommand)]
@@ -96,6 +102,7 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Route { namespace, command } => {
             route::run(&paths()?, namespace.as_deref(), command)
         }
+        Command::Namespace { command } => namespace::run(&paths()?, command),
         Command::Daemon { command } => daemon::run(paths()?, command),
         Command::Status(args) => status::run(&paths()?, args),
         Command::Docker { command } => docker::run(paths, command),

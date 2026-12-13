@@ -60,6 +60,16 @@ pub fn parse_namespace(text: &str) -> Result<Namespace> {
     Ok(namespace)
 }
 
+/// Reads every namespace file on its own, so one invalid file does not hide
+/// the others.
+pub fn load_namespaces(paths: &Paths) -> Result<Vec<(String, Result<Namespace>)>> {
+    let files = namespace_files(&paths.conf_d())?;
+    Ok(files
+        .into_iter()
+        .map(|(name, path)| (name, load_namespace(&path)))
+        .collect())
+}
+
 /// Loads every namespace and the state file, failing on the first invalid file.
 pub fn load(paths: &Paths) -> Result<Config> {
     let mut config = Config::default();

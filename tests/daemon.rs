@@ -32,6 +32,16 @@ async fn serves_routes_and_follows_changes_made_by_the_command_line() {
         &format!("b=http://{b}"),
     ]);
     krout.ok(&["route", "add", "api.test", "-s", "api"]);
+    krout.ok(&[
+        "service",
+        "add",
+        "api",
+        "-n",
+        "shop",
+        "-e",
+        &format!("a=http://{a}"),
+    ]);
+    krout.ok(&["route", "add", "shop.test", "-s", "api", "-n", "shop"]);
 
     let daemon = Daemon::start(&krout);
     assert_eq!(
@@ -61,6 +71,19 @@ async fn serves_routes_and_follows_changes_made_by_the_command_line() {
     krout.ok(&["route", "rm", "api-test"]);
     eventually("the removed route", || async {
         get(daemon.http, "api.test", "/").await.0 == 404
+    })
+    .await;
+
+    krout.ok(&["endpoint", "rm", "api", "b"]);
+    eventually("the route pinned to the removed endpoint", || async {
+        get(daemon.http, "tenant.api.test", "/").await.0 == 404
+    })
+    .await;
+
+    assert!(body(daemon.http, "shop.test").await.starts_with("a "));
+    krout.ok(&["namespace", "rm", "shop"]);
+    eventually("the route of the removed namespace", || async {
+        get(daemon.http, "shop.test", "/").await.0 == 404
     })
     .await;
 }

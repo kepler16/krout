@@ -111,6 +111,8 @@ krout route add <host> --service <service> [--path /prefix] [--endpoint name]
                        [--name name]
 krout route list [--json] | rm <route>
 
+krout namespace list [--json] | rm <namespace>
+
 krout daemon run | start [--http addr]... [--dns addr] [--tunnel addr] [--tld test]
                          [--access-log]
 krout daemon stop
@@ -118,6 +120,19 @@ krout status [--json]
 krout docker enable [--image image] [--upstream ip]... | disable | agent
 krout completions bash | elvish | fish | powershell | zsh
 ```
+
+### Cleanup
+
+Removing krout networking components also removes what depends on them:
+
+- `krout service rm` removes the routes that use the service.
+- `krout endpoint rm` removes the routes pinned to the endpoint. Routes that follow the service's active endpoint stay.
+- `krout namespace rm` deletes the namespace's file, and with it every service and route in the namespace.
+
+Each command prints what it removed. Choices made with `krout service use` are forgotten along with the service,
+endpoint or namespace they applied to.
+
+To delete everything in a namespace you can run `krout namespace rm`.
 
 ### The daemon
 

@@ -154,6 +154,16 @@ impl NamespaceFile {
     }
 }
 
+/// Deletes a namespace's file. Returns whether there was one.
+pub fn remove_namespace(paths: &Paths, namespace: &str) -> Result<bool> {
+    let path = paths.namespace_file(namespace);
+    match fs::remove_file(&path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error).with_context(|| format!("removing {}", path.display())),
+    }
+}
+
 /// Writes through a temporary file so the daemon never reads a partial file.
 pub(super) fn write_atomic(path: &Path, text: &str) -> Result<()> {
     let parent = path

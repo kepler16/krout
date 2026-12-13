@@ -101,24 +101,258 @@ fn manages_services_endpoints_and_routes() {
         .collect();
     assert_eq!(active, [json!("host")]);
 
-    assert!(
-        krout
-            .fail(&["service", "rm", "api"])
-            .contains("still used by routes")
-    );
-    assert!(
-        krout
-            .fail(&["endpoint", "rm", "api", "staging"])
-            .contains("pinned by routes")
-    );
-
+    krout.ok(&["route", "rm", "docs"]);
     krout.ok(&["route", "rm", "any-api-test-v2"]);
     krout.ok(&["endpoint", "rm", "api", "staging"]);
     krout.ok(&["route", "rm", "api-test"]);
-    krout.ok(&["route", "rm", "docs"]);
     krout.ok(&["service", "rm", "api"]);
     assert_eq!(krout.json(&["service", "list", "--json"]), json!([]));
     assert_eq!(krout.json(&["route", "list", "--json"]), json!([]));
+}
+
+fn names(list: &serde_json::Value) -> Vec<&str> {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["name"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn removing_a_service_removes_the_routes_that_use_it() {
+    let krout = Sandbox::new();
+    krout.write_namespace(
+        "default",
+        r#"
+        [services.api]
+        default_endpoint = "host"
+        endpoints = { host = "http://localhost:3000", staging = "https://api.example.com" }
+
+        [services.web.endpoints]
+        host = "http://localhost:4000"
+
+        [routes.api]
+        host = "api.test"
+        service = "api"
+
+        # written by hand
+        [routes.web]
+        host = "web.test"
+        service = "web"
+
+        [routes.pinned]
+        host = "pinned.test"
+        service = "api"
+        endpoint = "staging"
+        "#,
+    );
+    krout.ok(&["service", "add", "api", "-n", "shop", "-e", "host=http://x"]);
+    krout.ok(&["route", "add", "shop.test", "-s", "api", "-n", "shop"]);
+    krout.ok(&["service", "use", "api", "staging"]);
+
+    let message = krout.ok(&["service", "rm", "api"]);
+    assert_eq!(
+        message.lines().collect::<Vec<_>>(),
+        [
+            "removed route `default/api`",
+            "removed route `default/pinned`",
+            "removed service `default/api`",
+        ]
+    );
+    assert_eq!(
+        names(&krout.json(&["route", "list", "--json"])),
+        ["shop-test", "web"],
+        "routes to other services and in other namespaces are kept"
+    );
+    assert_eq!(
+        names(&krout.json(&["service", "list", "--json"])),
+        ["web", "api"]
+    );
+    let text = krout.read_namespace("default");
+    assert!(text.contains("# written by hand"), "{text}");
+    assert!(!text.contains("[routes.api]"), "{text}");
+    assert!(!text.contains("[routes.pinned]"), "{text}");
+    assert_eq!(krout.json(&["status", "--json"])["problems"], json!([]));
+
+    krout.ok(&[
+        "service",
+        "add",
+        "api",
+        "-e",
+        "host=http://localhost:3000",
+        "-e",
+        "staging=https://api.example.com",
+    ]);
+    let service = &krout.json(&["service", "list", "--json", "-n", "default"])[0];
+    assert_eq!(service["name"], "api");
+    assert_eq!(
+        service["switched"], false,
+        "a service added under the same name starts on its default"
+    );
+}
+
+#[test]
+fn removing_an_endpoint_removes_the_routes_pinned_to_it() {
+    let krout = Sandbox::new();
+    krout.ok(&[
+        "service",
+        "add",
+        "api",
+        "-e",
+        "host=http://localhost:3000",
+        "-e",
+        "staging=https://api.example.com",
+    ]);
+    krout.ok(&["service", "add", "web", "-e", "staging=http://localhost:1"]);
+    krout.ok(&["route", "add", "api.test", "-s", "api"]);
+    krout.ok(&["route", "add", "host.test", "-s", "api", "-e", "host"]);
+    krout.ok(&["route", "add", "staging.test", "-s", "api", "-e", "staging"]);
+    krout.ok(&["route", "add", "web.test", "-s", "web", "-e", "staging"]);
+
+    let message = krout.ok(&["endpoint", "rm", "api", "staging"]);
+    assert_eq!(
+        message.lines().collect::<Vec<_>>(),
+        [
+            "removed route `default/staging-test`",
+            "removed endpoint `staging` from `default/api`",
+        ]
+    );
+    assert_eq!(
+        names(&krout.json(&["route", "list", "--json"])),
+        ["api-test", "host-test", "web-test"],
+        "only routes pinned to that endpoint of that service go"
+    );
+    assert_eq!(krout.json(&["status", "--json"])["problems"], json!([]));
+}
+
+#[test]
+fn removes_a_whole_namespace() {
+    let krout = Sandbox::new();
+    let add_shop = || {
+        krout.ok(&[
+            "service",
+            "add",
+            "api",
+            "-n",
+            "shop",
+            "-e",
+            "host=http://localhost:4000",
+            "-e",
+            "staging=https://shop.example.com",
+        ]);
+    };
+    for namespace in ["default", "shop-2"] {
+        krout.ok(&[
+            "service",
+            "add",
+            "api",
+            "-n",
+            namespace,
+            "-e",
+            "host=http://localhost:3000",
+            "-e",
+            "staging=https://api.example.com",
+        ]);
+        krout.ok(&["service", "use", "api", "staging", "-n", namespace]);
+    }
+    add_shop();
+    krout.ok(&["service", "add", "web", "-n", "shop", "-e", "host=http://x"]);
+    krout.ok(&["route", "add", "shop.test", "-s", "api", "-n", "shop"]);
+    krout.ok(&["service", "use", "api", "staging", "-n", "shop"]);
+
+    assert_eq!(
+        krout.ok(&["namespace", "rm", "shop"]).trim(),
+        "removed namespace `shop` (2 services, 1 route)"
+    );
+    assert!(!krout.namespace_file("shop").exists());
+    assert_eq!(krout.json(&["route", "list", "--json"]), json!([]));
+    let services = krout.json(&["service", "list", "--json"]);
+    assert_eq!(services.as_array().unwrap().len(), 2);
+    for service in services.as_array().unwrap() {
+        assert_eq!(
+            service["switched"], true,
+            "{} keeps its switch",
+            service["namespace"]
+        );
+    }
+
+    add_shop();
+    let service = &krout.json(&["service", "list", "--json", "-n", "shop"])[0];
+    assert_eq!(
+        service["switched"], false,
+        "a namespace created under the same name starts afresh"
+    );
+
+    assert!(
+        krout
+            .fail(&["namespace", "rm", "missing"])
+            .contains("namespace `missing` does not exist")
+    );
+    assert!(
+        krout
+            .fail(&["namespace", "rm", "../shop"])
+            .contains("invalid namespace name")
+    );
+    assert!(krout.namespace_file("shop").exists());
+    assert!(krout.run(&["namespace", "rm"]).status.code() == Some(2));
+}
+
+#[test]
+fn lists_and_removes_a_namespace_whose_file_is_invalid() {
+    let krout = Sandbox::new();
+    assert_eq!(krout.json(&["namespace", "list", "--json"]), json!([]));
+    assert_eq!(krout.ok(&["namespace", "ls"]), "");
+
+    krout.ok(&["service", "add", "api", "-e", "host=http://localhost:3000"]);
+    krout.ok(&["route", "add", "api.test", "-s", "api"]);
+    krout.ok(&["service", "add", "web", "-n", "shop", "-e", "host=http://x"]);
+    assert_eq!(
+        krout.json(&["namespace", "list", "--json"]),
+        json!([
+            { "name": "default", "services": 1, "routes": 1, "problem": null },
+            { "name": "shop", "services": 1, "routes": 0, "problem": null },
+        ])
+    );
+    assert_eq!(
+        krout.ok(&["namespace", "ls"]),
+        "NAMESPACE  SERVICES  ROUTES\n\
+         default    1         1\n\
+         shop       1         0\n"
+    );
+
+    krout.write_namespace(
+        "broken",
+        "[services.api.endpoints
+",
+    );
+    assert!(krout.fail(&["service", "list"]).contains("broken.toml"));
+    let namespaces = krout.json(&["namespace", "list", "--json"]);
+    assert_eq!(names(&namespaces), ["broken", "default", "shop"]);
+    assert_eq!(namespaces[0]["services"], json!(null));
+    assert_eq!(namespaces[0]["routes"], json!(null));
+    assert!(
+        namespaces[0]["problem"]
+            .as_str()
+            .unwrap()
+            .contains("broken.toml")
+    );
+    let output = krout.run(&["namespace", "list"]);
+    assert!(output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("broken     -         -"),
+        "{output:?}"
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("broken.toml"));
+
+    assert_eq!(
+        krout.ok(&["namespace", "rm", "broken"]).trim(),
+        "removed namespace `broken`"
+    );
+    assert_eq!(
+        names(&krout.json(&["namespace", "list", "--json"])),
+        ["default", "shop"]
+    );
+    assert_eq!(krout.json(&["status", "--json"])["problems"], json!([]));
 }
 
 #[test]

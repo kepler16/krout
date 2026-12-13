@@ -13,7 +13,7 @@ use crate::paths::Paths;
 pub enum Command {
     /// Add a service
     Add(add::Args),
-    /// Remove a service
+    /// Remove a service and the routes that use it
     #[command(alias = "remove")]
     Rm(rm::Args),
     /// List services

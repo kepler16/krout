@@ -18,23 +18,24 @@ pub fn run(paths: &Paths, namespace: &str, args: Args) -> Result<()> {
     if !model.services.contains_key(&name) {
         bail!("service `{key}` does not exist");
     }
-    let users: Vec<String> = model
+    // A route cannot outlive the service it sends requests to.
+    let routes: Vec<&String> = model
         .routes
         .iter()
         .filter(|(_, route)| route.service == name)
-        .map(|(route, _)| qualified(&namespace, route))
+        .map(|(route, _)| route)
         .collect();
-    if !users.is_empty() {
-        bail!(
-            "service `{key}` is still used by routes: {}",
-            users.join(", ")
-        );
+    for route in &routes {
+        file.remove_route(route)?;
     }
     file.remove_service(&name)?;
     file.save()?;
     update_state(paths, |state| {
         state.services.remove(&key);
     })?;
+    for route in &routes {
+        println!("removed route `{}`", qualified(&namespace, route));
+    }
     println!("removed service `{key}`");
     Ok(())
 }

@@ -24,19 +24,17 @@ pub fn run(paths: &Paths, namespace: &str, args: Args) -> Result<()> {
     if !service.endpoints.contains_key(name) {
         bail!("service `{key}` has no endpoint `{name}`");
     }
-    let pinned: Vec<String> = model
+    // A route pinned to the endpoint has nowhere left to send requests.
+    let pinned: Vec<&String> = model
         .routes
         .iter()
         .filter(|(_, route)| {
             route.service == service_name && route.endpoint.as_deref() == Some(name)
         })
-        .map(|(route, _)| qualified(&namespace, route))
+        .map(|(route, _)| route)
         .collect();
-    if !pinned.is_empty() {
-        bail!(
-            "endpoint `{name}` is pinned by routes: {}",
-            pinned.join(", ")
-        );
+    for route in &pinned {
+        file.remove_route(route)?;
     }
     file.remove_endpoint(&service_name, name)?;
     let was_default = service.default_endpoint.as_deref() == Some(name);
@@ -53,6 +51,9 @@ pub fn run(paths: &Paths, namespace: &str, args: Args) -> Result<()> {
             state.services.remove(&key);
         }
     })?;
+    for route in &pinned {
+        println!("removed route `{}`", qualified(&namespace, route));
+    }
     println!("removed endpoint `{name}` from `{key}`");
     if was_default {
         println!("it was the default endpoint, so `{key}` no longer has one");

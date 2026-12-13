@@ -11,7 +11,7 @@ use crate::paths::Paths;
 pub enum Command {
     /// Add an endpoint to a service
     Add(add::Args),
-    /// Remove an endpoint from a service
+    /// Remove an endpoint from a service, and the routes pinned to it
     #[command(alias = "remove")]
     Rm(rm::Args),
     /// List endpoints
