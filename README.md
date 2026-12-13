@@ -116,6 +116,7 @@ krout daemon run | start [--http addr]... [--dns addr] [--tunnel addr] [--tld te
 krout daemon stop
 krout status [--json]
 krout docker enable [--image image] [--upstream ip]... | disable | agent
+krout completions bash | elvish | fish | powershell | zsh
 ```
 
 ### The daemon
@@ -141,6 +142,17 @@ krout status --json | jq -r .agent.dns     # 172.17.0.1:53
 ```
 
 The `list` commands take `--json` as well. A running daemon also serves its live routes at `http://krout.test`.
+
+### Shell completions
+
+`krout completions <shell>` prints a completion script for commands and flags. For fish:
+
+```sh
+krout completions fish > ~/.config/fish/completions/krout.fish
+```
+
+For bash, add `source <(krout completions bash)` to `~/.bashrc`. For zsh, write the script to a file named `_krout` in a
+directory on your `fpath`.
 
 ## Host setup
 

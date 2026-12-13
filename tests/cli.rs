@@ -467,3 +467,19 @@ fn reports_its_version() {
         "the agent image is published under the same version"
     );
 }
+
+#[test]
+fn prints_completion_scripts() {
+    let krout = Sandbox::new();
+    for shell in ["bash", "elvish", "fish", "powershell", "zsh"] {
+        let script = krout.ok(&["completions", shell]);
+        assert!(script.contains("krout"), "{shell}: {script}");
+        assert!(script.contains("namespace"), "{shell}: {script}");
+    }
+    assert!(
+        krout
+            .ok(&["completions", "fish"])
+            .contains("complete -c krout")
+    );
+    assert!(krout.fail(&["completions", "tcsh"]).contains("tcsh"));
+}

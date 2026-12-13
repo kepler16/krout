@@ -1,5 +1,6 @@
 //! The command line: argument definitions and one module per command.
 
+mod completions;
 mod daemon;
 mod docker;
 mod endpoint;
@@ -71,6 +72,8 @@ enum Command {
         #[command(subcommand)]
         command: docker::Command,
     },
+    /// Print a shell completion script
+    Completions(completions::Args),
 }
 
 pub fn run(cli: Cli) -> Result<()> {
@@ -96,5 +99,6 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Daemon { command } => daemon::run(paths()?, command),
         Command::Status(args) => status::run(&paths()?, args),
         Command::Docker { command } => docker::run(paths, command),
+        Command::Completions(args) => completions::run(args),
     }
 }
