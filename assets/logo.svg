@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="krout">
+  <rect width="256" height="256" rx="56" fill="#1e1f22" />
+  <g fill="none" stroke-width="20" stroke-linecap="round">
+    <path d="M92 148 160 200" stroke="#ede6da" />
+    <path d="M92 148 160 96" stroke="#f28c28" />
+    <path d="M92 52V204" stroke="#ede6da" />
+  </g>
+  <circle cx="160" cy="200" r="17" fill="#ede6da" />
+  <circle cx="160" cy="96" r="17" fill="#f28c28" />
+</svg>

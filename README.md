@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="./assets/logo.svg" width="128" alt="krout logo" />
+</p>
+
 # krout
 
 A reverse proxy and DNS server for stable local `.test` domains. Routes map hosts and paths to services, and a service
