@@ -20,6 +20,13 @@ pub enum Command {
     Stop,
 }
 
+/// macOS only lets an unprivileged process bind port 80 on every interface.
+const DEFAULT_HTTP: &str = if cfg!(target_os = "macos") {
+    "0.0.0.0:80"
+} else {
+    "127.0.0.1:80"
+};
+
 /// Where the daemon listens and what it logs, shared by `run` and `start`.
 #[derive(Debug, clap::Args)]
 pub struct ServeArgs {
@@ -28,7 +35,7 @@ pub struct ServeArgs {
         long,
         env = "KROUT_HTTP",
         value_delimiter = ',',
-        default_value = "127.0.0.1:80"
+        default_value = DEFAULT_HTTP
     )]
     http: Vec<SocketAddr>,
 
