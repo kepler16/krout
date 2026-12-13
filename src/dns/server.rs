@@ -1,3 +1,4 @@
+use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,6 +13,10 @@ use super::responder::{Outcome, Responder};
 use super::wire::servfail;
 
 const TCP_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How many ports the system may pick before giving up on finding one that is
+/// free for both UDP and TCP.
+const PORT_ATTEMPTS: usize = 16;
 
 async fn resolve_udp(responder: &Responder, packet: &[u8]) -> Option<Vec<u8>> {
     match responder.handle(packet) {
@@ -44,16 +49,31 @@ pub struct DnsServer {
 
 impl DnsServer {
     pub async fn bind(address: SocketAddr, responder: Responder) -> Result<DnsServer> {
-        let udp = UdpSocket::bind(address)
-            .await
-            .with_context(|| format!("binding dns udp socket on {address}"))?;
         // Port 0 lets the system pick, and TCP must then follow UDP's choice.
-        let address = udp
-            .local_addr()
-            .with_context(|| format!("reading the dns address bound for {address}"))?;
-        let tcp = TcpListener::bind(address)
-            .await
-            .with_context(|| format!("binding dns tcp listener on {address}"))?;
+        // The two are handed out separately, so the port picked for UDP can
+        // be taken for TCP, in which case the system picks again.
+        let mut attempts = if address.port() == 0 {
+            PORT_ATTEMPTS
+        } else {
+            1
+        };
+        let (udp, tcp, address) = loop {
+            let udp = UdpSocket::bind(address)
+                .await
+                .with_context(|| format!("binding dns udp socket on {address}"))?;
+            let bound = udp
+                .local_addr()
+                .with_context(|| format!("reading the dns address bound for {address}"))?;
+            attempts -= 1;
+            match TcpListener::bind(bound).await {
+                Ok(tcp) => break (udp, tcp, bound),
+                Err(error) if error.kind() == io::ErrorKind::AddrInUse && attempts > 0 => {}
+                Err(error) => {
+                    return Err(error)
+                        .with_context(|| format!("binding dns tcp listener on {bound}"));
+                }
+            }
+        };
         Ok(DnsServer {
             address,
             udp: Arc::new(udp),

@@ -4,7 +4,7 @@
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -113,7 +113,9 @@ pub struct Daemon {
 
 impl Daemon {
     pub fn start(sandbox: &Sandbox) -> Daemon {
-        let child = sandbox
+        // Kept out of the directories the daemon watches.
+        let log = sandbox.directory.path().join("daemon.stderr");
+        let mut child = sandbox
             .command(&[
                 "daemon",
                 "run",
@@ -125,10 +127,30 @@ impl Daemon {
                 "127.0.0.1:0",
             ])
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(std::fs::File::create(&log).unwrap())
             .spawn()
             .unwrap();
-        let description = wait_for_daemon_file(sandbox);
+        let file = sandbox.paths().daemon_file();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let description = loop {
+            if let Some(description) = read_daemon_file(&file) {
+                break description;
+            }
+            // Says why straight away, rather than waiting for a daemon that
+            // is already gone.
+            let exited = child.try_wait().unwrap();
+            if exited.is_some() || Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                let outcome = match exited {
+                    Some(status) => format!("exited at startup ({status})"),
+                    None => "did not start".to_string(),
+                };
+                let log = std::fs::read_to_string(&log).unwrap_or_default();
+                panic!("the daemon {outcome}; it printed:\n{log}");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
         let address = |value: &serde_json::Value| value.as_str().unwrap().parse().unwrap();
         Daemon {
             child,
@@ -150,14 +172,17 @@ impl Drop for Daemon {
     }
 }
 
+fn read_daemon_file(file: &Path) -> Option<serde_json::Value> {
+    let text = std::fs::read_to_string(file).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
 /// Waits for a daemon to announce the addresses it is serving on.
 pub fn wait_for_daemon_file(sandbox: &Sandbox) -> serde_json::Value {
     let file = sandbox.paths().daemon_file();
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        if let Ok(text) = std::fs::read_to_string(&file)
-            && let Ok(description) = serde_json::from_str(&text)
-        {
+        if let Some(description) = read_daemon_file(&file) {
             return description;
         }
         assert!(Instant::now() < deadline, "the daemon did not start");

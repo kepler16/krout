@@ -8,7 +8,7 @@ use std::time::Duration;
 use common::dns::{self, Reply};
 use krout::dns::{DnsServer, Responder, parse_upstream, resolv_conf_upstreams};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpStream, UdpSocket};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::time::timeout;
 
 const LOCAL_ANSWER: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 1);
@@ -95,6 +95,38 @@ async fn answers_over_tcp() {
     let reply = ask_tcp(server, &dns::query(9, "api.test", dns::A)).await;
     assert_eq!((reply.id, reply.answers), (9, 1));
     assert_eq!(reply.last_data(4), LOCAL_ANSWER.octets());
+}
+
+#[tokio::test]
+async fn picks_a_port_that_is_free_for_both_udp_and_tcp() {
+    // The system hands out UDP and TCP ports separately, so with enough TCP
+    // ports taken it soon picks one of them for UDP.
+    let mut taken = Vec::new();
+    for _ in 0..150 {
+        taken.push(TcpListener::bind("127.0.0.1:0").await.unwrap());
+    }
+    for _ in 0..1000 {
+        let server = DnsServer::bind(
+            "127.0.0.1:0".parse().unwrap(),
+            responder("test", LOCAL_ANSWER, Vec::new()),
+        )
+        .await
+        .unwrap();
+        assert_ne!(server.local_addr().port(), 0);
+    }
+
+    let port = taken[0].local_addr().unwrap().port();
+    let error = DnsServer::bind(
+        SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+        responder("test", LOCAL_ANSWER, Vec::new()),
+    )
+    .await
+    .err()
+    .expect("a port that was asked for is not replaced by another");
+    assert!(
+        format!("{error:#}").contains(&port.to_string()),
+        "{error:#}"
+    );
 }
 
 #[tokio::test]
