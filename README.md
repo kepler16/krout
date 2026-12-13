@@ -7,30 +7,304 @@ the routes.
 One native binary does the work. Docker is only needed when containers must reach the routes or when a route points at a
 container.
 
-## Concepts
+---
 
-- **Endpoint**: a URL that can serve requests.
-- **Service**: a named set of endpoints, one of which is active.
-- **Route**: a host and optional path prefix that sends requests to a service's active endpoint. A route may pin a
-  specific endpoint instead.
-- **Namespace**: one file in `conf.d`. Names only need to be unique within a namespace, and a route refers to services
-  in its own namespace.
+### Index
 
-## Quick start
+- [**Installation**](#installation)
+- [**Initial Setup**](#initial-setup)
+- [**Getting Started**](#getting-started)
+- [**Concepts**](#concepts)
+  - [**Services**](#services)
+  - [**Endpoints**](#endpoints)
+  - [**Routes**](#routes)
+  - [**Namespaces**](#namespaces)
+- [**Configuration**](#configuration)
+- [**Commands**](#commands)
+- [**Docker**](#docker)
+- [**Development**](#development)
 
-```sh
-krout service add api --endpoint host=http://localhost:3000 \
-                      --endpoint staging=https://api.staging.example.com
-krout route add api.test --service api
-krout daemon start
+---
 
-curl http://api.test/            # served by localhost:3000
-krout service use api staging    # switch, takes effect immediately
-krout service reset api          # back to the default endpoint
+## Installation
+
+#### Homebrew
+
+```bash
+brew install kepler16/tap/krout
 ```
 
-The daemon needs two things from the system, described under [Host setup](#host-setup): `.test` names must resolve
-through its DNS server, and it must be able to bind port 80.
+#### Binaries
+
+You can get the binaries directly from the [GitHub releases](https://github.com/kepler16/krout/releases) page. Download
+the archive for your platform, extract it and put the `krout` binary on your `PATH`.
+
+| Platform             | Archive                    |
+| -------------------- | -------------------------- |
+| Linux, x86_64        | `krout-linux-amd64.tar.gz` |
+| Linux, arm64         | `krout-linux-arm64.tar.gz` |
+| macOS, Intel         | `krout-macos-amd64.tar.gz` |
+| macOS, Apple silicon | `krout-macos-arm64.tar.gz` |
+
+The Linux binaries are statically linked.
+
+#### From source
+
+With a Rust toolchain and [just](https://github.com/casey/just) installed you can build krout yourself:
+
+```bash
+just install
+```
+
+This builds a release binary and copies it to `~/.local/bin`. A binary built from source reports the version `dev`, and
+needs a locally built agent image before it can be used with [Docker](#docker).
+
+---
+
+## Initial Setup
+
+If this is your first time using krout on your machine then there are two things you will need to configure before the
+daemon can serve anything:
+
+- Your system needs to resolve `.test` domains through krout's DNS server. The daemon runs this DNS server for you on
+  `127.0.0.1:5343`, and it answers every name under `.test` with `127.0.0.1`.
+- The daemon needs to be able to bind port 80.
+
+krout does not change system configuration, so these steps are yours to apply. How they should be configured depends on
+your operating system.
+
+### `macOS`
+
+On macOS, you need to configure the native resolver to use the nameserver at `127.0.0.1:5343` when resolving `.test`
+domains. This is done by creating a file at `/etc/resolver/test` with the contents:
+
+```
+nameserver 127.0.0.1
+port 5343
+```
+
+You can run the following script to do this automatically:
+
+```bash
+sudo mkdir -p /etc/resolver
+printf 'nameserver 127.0.0.1\nport 5343\n' | sudo tee /etc/resolver/test > /dev/null
+```
+
+macOS only lets an unprivileged process bind port 80 when it listens on every interface, so on macOS the daemon listens
+on `0.0.0.0:80` by default and there is nothing more to configure.
+
+Now you can start the daemon:
+
+```bash
+krout daemon start
+```
+
+### `Linux`
+
+Linux doesn't have a completely standard way of handling DNS and so this setup will depend a bit on your particular
+system. A very common DNS resolver on Linux is `systemd-resolved` and so below is a guide on how to get set up using
+this. If you don't use `systemd-resolved` then you will need to configure your system to send queries for `.test`
+domains to `127.0.0.1:5343` however is appropriate for you.
+
+Edit your `/etc/systemd/resolved.conf` file and add the following to the `[Resolve]` section:
+
+```ini
+[Resolve]
+DNS=127.0.0.1:5343
+Domains=~test
+```
+
+This configures `systemd-resolved` to use the DNS server running at `127.0.0.1:5343` to resolve `.test` domains. Apply
+the changes by restarting the `systemd-resolved` service:
+
+```bash
+sudo systemctl restart systemd-resolved
+```
+
+Next, the daemon needs to be allowed to bind port 80. An unprivileged process can do this when
+`net.ipv4.ip_unprivileged_port_start` is 80 or lower, which you can check with:
+
+```bash
+sysctl net.ipv4.ip_unprivileged_port_start
+```
+
+If it is higher, grant the binary the capability instead:
+
+```bash
+sudo setcap cap_net_bind_service=+ep "$(realpath "$(command -v krout)")"
+```
+
+The capability is attached to the file, so it needs to be granted again whenever the binary is replaced by an upgrade.
+
+Now you can start the daemon:
+
+```bash
+krout daemon start
+```
+
+> [!NOTE]
+>
+> The DNS server binds port `5343` by default. If you would like to change this you can start the daemon with a
+> different address by running `krout daemon start --dns 127.0.0.1:<custom-port>`. You will then also need to update
+> your `/etc/systemd/resolved.conf` file to match.
+>
+> The same goes for port 80, which can be changed with `--http`.
+
+### Checking your setup
+
+`krout status` tells you whether the daemon is running and which addresses it is serving on:
+
+```bash
+krout status
+```
+
+A running daemon also serves its live routes at `http://krout.test`. If the following prints some JSON then both the DNS
+server and the proxy are working:
+
+```bash
+curl http://krout.test
+```
+
+A daemon started with `krout daemon start` does not come back after a reboot. See
+[Running with systemd](#running-with-systemd) to have it started for you.
+
+---
+
+## Getting Started
+
+This guide walks through putting a service behind a `.test` domain and then switching where that domain routes to. It
+assumes the daemon is running, as described under [Initial Setup](#initial-setup).
+
+Say you are working on an API that you run on your machine on port 3000, and that is also deployed to a staging
+environment. Start by creating a [service](#services) for it with an [endpoint](#endpoints) for the copy running on your
+machine:
+
+```bash
+krout service add api --endpoint host=http://localhost:3000
+```
+
+Then add a second endpoint for the copy running in staging. Remote services usually sit behind a load balancer that
+expects their own domain in the `Host` header, which is what `--rewrite-host` is for:
+
+```bash
+krout endpoint add api staging https://api.staging.example.com --rewrite-host
+```
+
+Now add a [route](#routes) to give the service a domain:
+
+```bash
+krout route add api.test --service api
+```
+
+Requests to `api.test` are now served by the process on your machine, because the first endpoint of a service is its
+default:
+
+```bash
+curl http://api.test/
+```
+
+You can switch the service over to staging at any time. This takes effect immediately and no routes need to change:
+
+```bash
+krout service use api staging    # api.test is now served by staging
+krout service reset api          # and back to the default endpoint
+```
+
+The `list` commands show you what is defined and where everything currently routes to:
+
+```bash
+krout service list
+krout route list
+```
+
+#### Where to go from here
+
+- The commands above wrote your service and route to `~/.config/krout/conf.d/default.toml`. You can also write these
+  files by hand, or have another tool generate them. See [Configuration](#configuration).
+- If your services run in containers, or your containers need to reach your `.test` domains, see [Docker](#docker).
+- To keep the daemon running across reboots, see [Running with systemd](#running-with-systemd).
+
+---
+
+## Concepts
+
+The core idea behind krout is to identify services with stable `.test` domains and then to have a flexible means of
+swapping out which endpoint a domain routes traffic to. This is typically how services are run in production
+environments, and there is no reason not to do it locally too.
+
+One of the main benefits of this is the significant simplification of service configuration. Services can be configured
+statically (committed to code/configuration) with the domains of other services they need to communicate with regardless
+of where those services are running or what their ip:port combinations are.
+
+These domains are stable across all developers' machines and don't change when a developer needs to alter how or where
+they are running any particular service.
+
+The configuration is made up of [services](#services), [endpoints](#endpoints) and [routes](#routes), which are grouped
+into [namespaces](#namespaces).
+
+## Services
+
+A service is a stable name around a set of [endpoints](#endpoints), one of which is active. A service is configured with
+a `default_endpoint` to which all traffic is routed by default. It can be left out when the service has only one
+endpoint.
+
+Services are referenced by [routes](#routes). This allows swapping which endpoint a service is routing to without having
+to reconfigure individual routes.
+
+The active endpoint is changed with `krout service use` and put back to the default with `krout service reset`.
+`krout service use` records its choice in `~/.local/state/krout/state.toml`, so switching never rewrites a declarative
+file.
+
+## Endpoints
+
+An endpoint is defined as part of a [service](#services) and is a URL that can serve requests. This can be a process on
+the host machine, a container or some remote service in the cloud.
+
+The scheme of the URL decides how the endpoint is reached:
+
+| Scheme                       | Meaning                                                   |
+| ---------------------------- | --------------------------------------------------------- |
+| `http://`, `https://`        | Dialled from the host. HTTPS uses the system trust store. |
+| `h2c://`                     | HTTP/2 without TLS, for gRPC services.                    |
+| `container://name:port`      | HTTP to a container, reached through the docker agent.    |
+| `container+http://name:port` | The same, spelled out.                                    |
+| `container+h2c://name:port`  | HTTP/2 without TLS to a container, for gRPC.              |
+
+The daemon runs on the host, so `localhost` addresses the host and a process listening there needs nothing more than
+`http://localhost:<port>`.
+
+A container is named by its container name or ID. A compose service called `api` in project `shop` is the container
+`shop-api-1`. Container endpoints need the docker agent to be running, see [Docker](#docker).
+
+Requests keep their original `Host` header. Set `preserve_host = false` on an endpoint (or pass `--rewrite-host` to
+`krout endpoint add`) to send the endpoint's own host instead, which remote services behind a virtual-host load balancer
+usually need. `X-Forwarded-For`, `X-Forwarded-Host` and `X-Forwarded-Proto` are always set.
+
+## Routes
+
+A route is an HTTP routing rule made up of a host and an optional path prefix. A route points to a [service](#services)
+and sends requests to whichever endpoint is active on the service. A route may also pin a specific
+[endpoint](#endpoints) of the service, in which case switching the service does not affect it.
+
+When several routes could serve a request, these rules decide between them:
+
+- An exact host beats a wildcard, and a longer wildcard suffix beats a shorter one.
+- `*.api.test` matches any depth of subdomain but not `api.test` itself.
+- Within a host the longest matching path prefix wins. Prefixes match whole segments, so `/v1` matches `/v1/users` but
+  not `/v10`.
+- The path is passed to the endpoint unchanged.
+
+## Namespaces
+
+A namespace is one file in `conf.d`. Names only need to be unique within a namespace, and a route refers to services in
+its own namespace.
+
+This keeps the configuration of separate projects and tools apart. [kl](https://github.com/kepler16/kl), for example,
+writes the services and routes of each of its modules to a namespace of their own.
+
+The `service`, `endpoint` and `route` commands act on the `default` namespace unless you pass `--namespace` (`-n`).
+
+---
 
 ## Configuration
 
@@ -55,35 +329,8 @@ service = "api"
 endpoint = "staging" # optional pin
 ```
 
-Endpoint schemes:
-
-| Scheme                       | Meaning                                                   |
-| ---------------------------- | --------------------------------------------------------- |
-| `http://`, `https://`        | Dialled from the host. HTTPS uses the system trust store. |
-| `h2c://`                     | HTTP/2 without TLS, for gRPC services.                    |
-| `container://name:port`      | HTTP to a container, reached through the docker agent.    |
-| `container+http://name:port` | The same, spelled out.                                    |
-| `container+h2c://name:port`  | HTTP/2 without TLS to a container, for gRPC.              |
-
-A container is named by its container name or ID. A compose service called `api` in project `shop` is the container
-`shop-api-1`.
-
-Requests keep their original `Host` header. Set `preserve_host = false` on an endpoint (or pass `--rewrite-host` to
-`krout endpoint add`) to send the endpoint's own host instead, which remote services behind a virtual-host load balancer
-usually need. `X-Forwarded-For`, `X-Forwarded-Host` and `X-Forwarded-Proto` are always set.
-
-Matching rules:
-
-- An exact host beats a wildcard, and a longer wildcard suffix beats a shorter one.
-- `*.api.test` matches any depth of subdomain but not `api.test` itself.
-- Within a host the longest matching path prefix wins. Prefixes match whole segments, so `/v1` matches `/v1/users` but
-  not `/v10`.
-- The path is passed to the endpoint unchanged.
-
-`krout service use` records its choice in `~/.local/state/krout/state.toml`, so switching never rewrites a declarative
-file.
-
-Both directories can be moved with `--config-dir` and `--state-dir`, or with `KROUT_CONFIG_DIR` and `KROUT_STATE_DIR`.
+The configuration directory, and the state directory that `krout service use` writes to, can be moved with
+`--config-dir` and `--state-dir`, or with `KROUT_CONFIG_DIR` and `KROUT_STATE_DIR`.
 
 ## Commands
 
@@ -142,8 +389,9 @@ To delete everything in a namespace you can run `krout namespace rm`.
   `~/.local/state/krout/daemon.log`. It does not come back after a reboot.
 - `krout daemon stop` stops whichever of the two is running.
 
-`--http` can be repeated to listen on several addresses, for example `--http 127.0.0.1:80 --http 100.64.0.5:80`, or
-`--http 0.0.0.0:80` for all of them.
+The proxy listens on `127.0.0.1:80` by default on Linux and on `0.0.0.0:80` on macOS. `--http` changes the address and
+can be repeated to listen on several, for example `--http 127.0.0.1:80 --http 100.64.0.5:80`, or `--http 0.0.0.0:80` for
+all of them.
 
 The log has the daemon's own events and failed upstream requests. Pass `--access-log` (or set `KROUT_ACCESS_LOG=true`)
 to add a line for every proxied request.
@@ -195,35 +443,6 @@ krout completions fish > ~/.config/fish/completions/krout.fish
 
 For bash, add `source <(krout completions bash)` to `~/.bashrc`. For zsh, write the script to a file named `_krout` in a
 directory on your `fpath`.
-
-## Host setup
-
-krout does not change system configuration. These steps are yours to apply.
-
-### DNS
-
-The daemon answers every name under `.test` on `127.0.0.1:5343` by default.
-
-With systemd-resolved, add this to `/etc/systemd/resolved.conf` and restart the service:
-
-```ini
-[Resolve]
-DNS=127.0.0.1:5343
-Domains=~test
-```
-
-On macOS, create `/etc/resolver/test`:
-
-```
-nameserver 127.0.0.1
-port 5343
-```
-
-### Port 80
-
-On Linux an unprivileged process can bind port 80 when `net.ipv4.ip_unprivileged_port_start` is 80 or lower. Otherwise
-grant the binary the capability with `sudo setcap cap_net_bind_service=+ep "$(command -v krout)"`, or pick another
-address with `--http`.
 
 ## Docker
 
@@ -301,6 +520,8 @@ The address is cached:
 
 Under steady traffic no request waits for a lookup. A failed connection drops the cached address straight away. After a
 container is recreated, requests can reach its old address for up to 15 seconds.
+
+---
 
 ## Development
 
